@@ -1596,13 +1596,58 @@ document.getElementById("goalForm").addEventListener("submit",e=>{e.preventDefau
 document.getElementById("officialCourseSearch")?.addEventListener("click",officialCourseSearch);
 document.getElementById("officialCourseQuery")?.addEventListener("keydown",event=>{if(event.key==="Enter"){event.preventDefault();officialCourseSearch();}});
 
+function savedOdawarajoCourse(url){
+ const site=new URL(url);
+ if(!['https:','http:'].includes(site.protocol)||site.hostname.replace(/^www\./i,'')!=='odawarajocc.com'||
+    !/^\/(?:index(?:_sm)?\.html|course\.html|course\/(?:0[1-9]|1[0-8])\.html)?$/i.test(site.pathname))return null;
+ const root='https://www.odawarajocc.com/';
+ const courseUrl=root+'course.html';
+ // Official individual hole pages checked on 2026-12-04.
+ // Hole, Par, HDCP, Back, Regular, Ladies.
+ const rows=[
+  [1, 4, 3, 395, 380, 350], [2, 3, 9, 210, 192, 153], [3, 4, 15, 306, 294, 279],
+  [4, 4, 7, 386, 370, 322], [5, 4, 13, 323, 313, 284], [6, 5, 1, 638, 626, 584],
+  [7, 5, 17, 463, 453, 386], [8, 4, 11, 286, 276, 256], [9, 3, 5, 209, 198, 171],
+  [10, 4, 4, 390, 377, 290], [11, 4, 10, 388, 369, 317], [12, 4, 16, 365, 346, 308],
+  [13, 5, 8, 494, 484, 459], [14, 3, 2, 210, 168, 125], [15, 4, 14, 325, 315, 272],
+  [16, 4, 12, 337, 326, 302], [17, 3, 18, 169, 158, 118], [18, 5, 6, 456, 435, 385]
+ ];
+ const holes=rows.map(([hole,par,strokeIndex,BACK,REGULAR,LADY])=>{
+  const number=String(hole).padStart(2,'0');
+  return {hole,par,strokeIndex,tee:'REGULAR',yards:REGULAR,teeDistances:{BACK,REGULAR,LADY},
+   sourceUrl:root+'course/'+number+'.html',imageUrl:root+'course/images/'+number+'.jpg'};
+ });
+ return {root:site.href,rootTitle:'小田原城カントリー倶楽部',
+  pages:[{title:'コース情報',url:courseUrl,sourceLabel:'公式ホール別距離表（2026年12月4日確認）',holes}],
+  images:[{url:root+'images/course/layout.png',alt:'ゴルフコース全体図'}]};
+}
+
+async function fetchOfficialCourse(url){
+ const saved=savedOdawarajoCourse(url);
+ try{
+  const response=await fetch('/.netlify/functions/course-search?page='+encodeURIComponent(url),
+   {headers:{accept:'application/json'},credentials:'same-origin',signal:saved?AbortSignal.timeout(8000):undefined});
+  const isJson=response.headers.get('content-type')?.includes('application/json');
+  if(!isJson&&(response.status===401||response.status===403||response.redirected)){
+   throw new Error('検索APIが認証を求めています。Golf Notesを開き直して、ログイン状態を確認してください。');
+  }
+  if(!isJson)throw new Error('検索APIからコース情報を取得できませんでした（HTTP '+response.status+'）。');
+  const data=await response.json();
+  if(!response.ok)throw new Error(data.error||'サイトを調査できませんでした（HTTP '+response.status+'）。');
+  return saved&&!data.pages?.some(p=>p.holes?.length===18)?saved:data;
+ }catch(error){
+  if(saved)return saved;
+  throw error;
+ }
+}
+
 async function officialCourseSearch(){
  const url=String(document.getElementById("officialCourseQuery")?.value||"").trim(),out=document.getElementById("officialCourseResults"),box=document.getElementById("officialCourseMaps"),status=document.getElementById("officialCourseStatus");
  if(!url){status.textContent="公式サイトURLを入力してください。";return;}
  try{new URL(url);}catch{status.textContent="URLの形式を確認してください。";return;}
  out.innerHTML="";box.innerHTML="";status.textContent="公式サイト内のコースデータを調べています…";
  try{
-  const r=await fetch("/.netlify/functions/course-search?page="+encodeURIComponent(url),{headers:{"accept":"application/json"}});const raw=await r.text();let data;try{data=JSON.parse(raw);}catch(parseError){const hint=raw.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ").replace(/<[^>]+>/g," ").replace(/\s+/g," ").trim().slice(0,180);throw new Error("検索APIがJSON以外を返しました（HTTP "+r.status+" / "+(r.headers.get("content-type")||"content-type不明")+"）。"+hint+"。Netlify Functionの未反映・実行エラーの可能性があります。");}if(!r.ok)throw new Error(data.error||"サイトを調査できませんでした（HTTP "+r.status+"）");
+  const data=await fetchOfficialCourse(url);
   const layoutImage=(data.images||[]).find(im=>isLikelyCourseMap(im.url)&&/layout|course.?map|全体図/i.test(im.url+" "+im.alt))?.url||"";if(layoutImage)box.innerHTML='<div class="item" style="padding:10px;margin:8px 0"><b>公式コースレイアウト</b><a href="'+esc(layoutImage)+'" target="_blank" rel="noopener"><img src="'+esc(layoutImage)+'" alt="公式コースレイアウト" style="display:block;max-width:100%;height:auto;margin-top:8px;border-radius:8px"></a><p class="small">公式サイトの画像を参照表示しています。</p></div>';const pages=(data.pages||[]).filter(p=>Array.isArray(p.holes)&&p.holes.length>=9).map(p=>({...p,rootUrl:data.root,rootTitle:data.rootTitle,layoutImageUrl:layoutImage}));
   if(!pages.length){
    out.innerHTML=layoutImage?'<p class="small">公式コースレイアウト画像は取得できました。ただし、公式ページからホール別Par・距離を読み取れなかったため、未確認の数値を作らずコースブックへの自動登録は保留しています。</p>':'<p class="small">ホール情報の表を読み取れませんでした。ページ内の表構造を確認する必要があります。</p>';
